@@ -2,12 +2,22 @@
 
 import sqlite3
 
-BSDB = "tools/ShanendoahRaceLaps.sqlite"
-CARDB = "tools/Car_051626_Shanendoah.sqlite"
+BSDB = "EVGPTelemetry.sqlite"
+CARDB = "data.sqlite"
 
-laptimes = []
 
-# Link the Base Station database
+def quote(name):
+    # Quote a table name so car IDs like "12" or "car-1" are parsed properly by the database
+    return '"' + name.replace('"', '""') + '"'
+
+
+def car_tables(cur):
+    # List the car tables in a database (views are not included)
+    cur.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
+    return set(row[0] for row in cur.fetchall())
+
+
+# Link the BaseStation database
 bscon = sqlite3.connect(BSDB)
 bscur = bscon.cursor()
 
@@ -15,38 +25,52 @@ bscur = bscon.cursor()
 carcon = sqlite3.connect(CARDB)
 carcur = carcon.cursor()
 
-# Get a list of laps in the Base Station db
-bscur.execute("""
-    SELECT DISTINCT
-        laps
-        FROM main
-""")
-laps = bscur.fetchall()
+# Only merge cars that are in both databases
+bstables = car_tables(bscur)
+cartables = car_tables(carcur)
+tables = sorted(bstables & cartables)
 
-# Extract values and filter out null
-laps = [lap[0] for lap in laps if lap[0] is not None]
+# Warn if there are tables in the base station db that aren't in the car db
+for table in sorted(bstables - cartables):
+    print("Car", table, "is not in", CARDB + ", skipping")
 
-# Determine the start and end timestamps of each lap
-for lap in laps:
-    bscur.execute("""
-        SELECT
-            MAX(time), MIN(time)
-            FROM main
-            WHERE laps = ?
-    """, [lap])
-    maxtime, mintime = bscur.fetchone()
-    laptimes.append((lap, mintime, maxtime))
+for table in tables:
+    laptimes = []
 
-# Update the laps field in the car db for every lap time range
-for lap, mintime, maxtime in laptimes:
-    carcur.execute("""
-        UPDATE main
-        SET laps = ?
-        WHERE time BETWEEN ? AND ?
-    """, (lap, mintime, maxtime))
+    # Get a list of laps for this car in the Base Station db
+    bscur.execute(f"""
+        SELECT DISTINCT
+            laps
+            FROM {quote(table)}
+    """)
+    laps = bscur.fetchall()
+
+    # Extract lap values and filter out null
+    laps = [lap[0] for lap in laps if lap[0] is not None]
+
+    # Determine the start and end timestamps of each lap
+    for lap in laps:
+        bscur.execute(f"""
+            SELECT
+                MAX(timestamp), MIN(timestamp)
+                FROM {quote(table)}
+                WHERE laps = ?
+        """, [lap])
+        maxtime, mintime = bscur.fetchone()
+        laptimes.append((lap, mintime, maxtime))
+
+    # Update the laps field in the car db for every lap time range
+    for lap, mintime, maxtime in laptimes:
+        carcur.execute(f"""
+            UPDATE {quote(table)}
+            SET laps = ?
+            WHERE timestamp BETWEEN ? AND ?
+        """, (lap, mintime, maxtime))
+
+    print("Merged", len(laptimes), "laps for car", table)
 
 carcon.commit()
-print("Lapt data merged into", CARDB)
+print("Lap data successfuly commited into", CARDB)
 
 bscon.close()
 carcon.close()

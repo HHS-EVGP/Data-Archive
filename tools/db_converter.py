@@ -1,103 +1,140 @@
 # This program takes the text file that the ESP32 ouputs and converts it to a sqlite database
+# Each line of the text file is: carId, timestamp, ampHrs, voltage, ... altitude
 
 import sqlite3
 
-DATALOG = input("Enter name of the text file dump: ")
+DATALOG = "evdata.txt"
 OUTPUTDB = "data.sqlite"
+
+COLUMNS = [
+    "timestamp",
+    "ampHrs", "voltage", "current", "speed", "distance",
+    "wattHrs", "restVoltage", "resistance",
+    "fix", "gpsX", "gpsY",
+    "throttle", "brake", "motorTemp", "batt1", "batt2", "batt3", "batt4",
+    "ambientTemp", "roll", "pitch", "heading", "altitude",
+]
+
+
+def quote(name):
+    # Quote a table/view name so car IDs like "12" or "car-1" are parsed properly by the database
+    return '"' + name.replace('"', '""') + '"' # Escape any quotes in the name and wrap it in double quotes
+
+
+# Open and read the data from the text file
+rows = []
+with open(DATALOG, "r") as file:
+    for line in file:
+        data = [field.strip() for field in line.split(",")]
+
+        if len(data) != len(COLUMNS) + 1:
+            print("Wrong number of fields, skipping:", line.strip())
+            continue
+
+        carId = data[0]
+        if carId == "" or carId == "nan":
+            print("No car ID for packet!")
+            continue
+
+        rows.append(data)
+
+# Find any car names in the data
+tables = sorted(set(row[0] for row in rows))
+print("Car IDs found:", tables)
 
 # Link the database to the python cursor
 con = sqlite3.connect(OUTPUTDB)
 cur = con.cursor()
 
-# If main table does not exist as a table, create it
-cur.execute("""
-    CREATE TABLE IF NOT EXISTS main (
-    time REAL UNIQUE PRIMARY KEY,
-    amp_hours REAL,
-    voltage REAL,
-    current REAL,
-    speed REAL,
-    miles REAL,
-    gps_fix INTEGER,
-    GPS_x REAL,
-    GPS_y REAL,
-    throttle REAL,
-    brake REAL,
-    motor_temp REAL,
-    batt_1 REAL,
-    batt_2 REAL,
-    batt_3 REAL,
-    batt_4 REAL,
-    ambient_temp REAL,
-    rool REAL,
-    pitch REAL,
-    heading REAL,
-    altitude REAL,
-    laps NUMERIC
-)
-""")
+# Create a table for each car ID if it does not exist
+for table in tables:
+    cur.execute(f"""
+        CREATE TABLE IF NOT EXISTS {quote(table)} (
+            timestamp REAL PRIMARY KEY,
+            ampHrs REAL,
+            voltage REAL,
+            current REAL,
+            speed REAL,
+            distance REAL,
+            wattHrs REAL,
+            restVoltage REAL,
+            resistance REAL,
+            fix INTEGER,
+            gpsX REAL,
+            gpsY REAL,
+            throttle REAL,
+            brake REAL,
+            motorTemp REAL,
+            batt1 REAL,
+            batt2 REAL,
+            batt3 REAL,
+            batt4 REAL,
+            ambientTemp REAL,
+            roll REAL,
+            pitch REAL,
+            heading REAL,
+            altitude REAL,
+            laps NUMERIC
+        )
+    """)
 con.commit()
 
-insert_data_sql = """
-    INSERT INTO main (
-        time,
-        amp_hours, voltage, current, speed, miles,
-        gps_fix, GPS_x, GPS_y,
-        throttle, brake, motor_temp, batt_1, batt_2, batt_3, batt_4,
-        ambient_temp, rool, pitch, heading, altitude, laps
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, null)
-    """
 # laps is set to null when the data is inserted, and will be set by user input later
+placeholders = ", ".join("?" for _ in COLUMNS)
+columnList = ", ".join(COLUMNS)
 
-with open(DATALOG, "r") as file:
-    for line in file:
-        data = line.split(",")
+for data in rows:
+    table = data[0]
+    values = data[1:]
 
-        # Skip lines withought timestamp
-        if data[0] == 'nan':
-            print("No timestamp for packet!")
-            continue
+    # Skip lines withought timestamp
+    if values[0] == 'nan':
+        print("No timestamp for packet!")
+        continue
 
-        # Clean up: Convert timestamp to a float and remove trailing \n
-        data[0] = float(data[0])
-        data[-1] = data[-1].strip('\n')
+    # Clean up: Convert timestamp to a float
+    values[0] = float(values[0])
 
-        # Skip lines if the timestamp is outside of 2026
-        # This happens in the rare case that the GPS module just booted up
-        if data[0] < 1767243600 or data[0] > 1798779599:
-            print("Abusrd timestamp")
-            continue
+    # Skip lines if the timestamp is outside of 2026
+    # This happens in the rare case that the GPS module just booted up
+    if values[0] < 1767243600 or values[0] > 1798779599:
+        print("Abusrd timestamp")
+        continue
 
-        # Convert "nan" to none
-        for i in range(len(data)):
-            if data[i] == "nan":
-                data[i] = None
+    # Convert "nan" to none
+    for i in range(len(values)):
+        if values[i] == "nan":
+            values[i] = None
 
-        print(data)
+    print(table, values)
 
-        try:
-            # Insert indo database
-            cur.execute(insert_data_sql, data)
-            con.commit()
-        except Exception as e:
-            print("Database Error:", e)
+    try:
+        # Insert indo database
+        cur.execute(
+            f"INSERT INTO {quote(table)} ({columnList}, laps) VALUES ({placeholders}, null)", # laps is added by lap_merger.py
+            values,
+        )
+    except Exception as e:
+        print("Database Error:", e)
+con.commit()
 
-# Find a list of days that are present in the database
-cur.execute("""
-    SELECT DISTINCT
-        DATE(time, 'unixepoch') AS day
-        FROM main
-        ORDER BY day;
-""")
-days = cur.fetchall()
-
-## Create individual views for each existing day if they do not exist
-for day in days:
+## Create individual views for each existing day of each car if they do not exist
+for table in tables:
+    # Find a list of days that are present in this car's table
     cur.execute(f"""
-    CREATE VIEW IF NOT EXISTS '{day[0]}'
-    AS SELECT * FROM main
-    WHERE DATE(time, 'unixepoch') = '{day[0]}';
+        SELECT DISTINCT
+            DATE(timestamp, 'unixepoch') AS day
+            FROM {quote(table)}
+            ORDER BY day;
     """)
+    days = cur.fetchall()
+
+    for day in days:
+        cur.execute(f"""
+        CREATE VIEW IF NOT EXISTS {quote(f"{table}_{day[0]}")}
+        AS SELECT * FROM {quote(table)}
+        WHERE DATE(timestamp, 'unixepoch') = '{day[0]}';
+        """)
 con.commit()
 
 con.close()
