@@ -15,5 +15,5 @@ We also publish any custom tools that we have created to help with analyzing our
 - `db_converter.py` to convert from a text dump of data points into a database
 - `efficiency_analysis.py` to give some general insights into electrical efficiency based on race data
 - `fancy_graphs.py` to make custom Plotly graphs from the data.
-- `lap_merger.py` to add the laps kept on the base station database to the main one
+- `lap_merger.py` to add the laps and late packet markers kept on the base station database to the main one, and count the data points the base station missed
 - `view_creator.py` to create views inside the database, grouping the data by day

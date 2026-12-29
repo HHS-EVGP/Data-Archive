@@ -1,5 +1,5 @@
 # This program takes the text file that the ESP32 ouputs and converts it to a sqlite database
-# Each line of the text file is: carId, timestamp, ampHrs, voltage, ... altitude
+# Each line of the text file is: carId, timestamp, ampHrs, voltage, ... accelZ
 
 import sqlite3
 
@@ -13,6 +13,7 @@ COLUMNS = [
     "fix", "gpsX", "gpsY",
     "throttle", "brake", "motorTemp", "batt1", "batt2", "batt3", "batt4",
     "ambientTemp", "roll", "pitch", "heading", "altitude",
+    "accelX", "accelY", "accelZ",
 ]
 
 
@@ -74,12 +75,16 @@ for table in tables:
             pitch REAL,
             heading REAL,
             altitude REAL,
-            laps NUMERIC
+            accelX REAL,
+            accelY REAL,
+            accelZ REAL,
+            laps NUMERIC,
+            late INTEGER
         )
     """)
 con.commit()
 
-# laps is set to null when the data is inserted, and will be set by user input later
+# laps and late are set to null when the data is inserted, and will be set by lap_merger.py later
 placeholders = ", ".join("?" for _ in COLUMNS)
 columnList = ", ".join(COLUMNS)
 
@@ -95,9 +100,9 @@ for data in rows:
     # Clean up: Convert timestamp to a float
     values[0] = float(values[0])
 
-    # Skip lines if the timestamp is outside of 2026
+    # Skip lines if the timestamp is outside of 2025-2030 (UTC)
     # This happens in the rare case that the GPS module just booted up
-    if values[0] < 1767243600 or values[0] > 1798779599:
+    if values[0] < 1735689600 or values[0] >= 1924992000:
         print("Abusrd timestamp")
         continue
 
@@ -111,7 +116,7 @@ for data in rows:
     try:
         # Insert indo database
         cur.execute(
-            f"INSERT INTO {quote(table)} ({columnList}, laps) VALUES ({placeholders}, null)", # laps is added by lap_merger.py
+            f"INSERT INTO {quote(table)} ({columnList}, laps, late) VALUES ({placeholders}, null, null)", # laps and late are added by lap_merger.py
             values,
         )
     except Exception as e:
